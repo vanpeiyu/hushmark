@@ -47,7 +47,8 @@ export function pipePositions(text) {
 /**
  * 行をセルの範囲に分ける。先頭の | より前と最後の | より後ろは、空白だけならセルにしない
  * @returns {{ pipes: number[], spans: {from: number, to: number, closed: boolean}[] }}
- *   行の先頭からのオフセット。範囲は | を含まない。closed は、両側を | で区切られたセルか
+ *   行の先頭からのオフセット。範囲は | を含まない。closed は、両側を | で区切られたセルか。
+ *   beforePipe は、後ろが | で区切られたセルか（行を打っている途中の、閉じていない最後のセルでは false）
  */
 export function cellSpans(text) {
   const pipes = pipePositions(text);
@@ -58,7 +59,7 @@ export function cellSpans(text) {
     const to = bounds[i + 1];
     const outer = i === 0 || i === bounds.length - 2;
     if (outer && text.slice(from, to).trim() === '') continue;
-    spans.push({ from, to, closed: i > 0 && i < bounds.length - 2 });
+    spans.push({ from, to, closed: i > 0 && i < bounds.length - 2, beforePipe: i < bounds.length - 2 });
   }
   return { pipes, spans };
 }
@@ -131,7 +132,7 @@ function tableStructure(state, table) {
       from: child.from,
       text,
       pipes: pipes.map((p) => child.from + p),
-      cells: spans.map((s) => ({ from: child.from + s.from, to: child.from + s.to, closed: s.closed, text: text.slice(s.from, s.to) })),
+      cells: spans.map((s) => ({ from: child.from + s.from, to: child.from + s.to, closed: s.closed, beforePipe: s.beforePipe, text: text.slice(s.from, s.to) })),
     });
   }
   const head = rows.find((r) => r.kind === 'head');
@@ -905,11 +906,14 @@ const keepInCells = EditorState.transactionFilter.of((tr) => {
   return [tr, { selection: EditorSelection.cursor(target, backward ? -1 : 1), sequential: true }];
 });
 
-/** セルの中で、削除や置き換えで消してよい範囲。先頭の空白 1 つ（隠している）と、中身の後ろの空白 1 つはセルの形として残す */
+/**
+ * セルの中で、削除や置き換えで消してよい範囲。先頭の空白 1 つ（隠している）と、中身の後ろの空白 1 つはセルの形として残す。
+ * ただし、後ろを | で閉じていないセル（行を打っている途中）の後ろの空白は、打ったばかりの文字なので消せるようにする
+ */
 function editableRange(cell) {
   return {
     from: cell.from + (/^[ \t]/.test(cell.text) ? 1 : 0),
-    to: cell.to - (cell.text.length >= 2 && /[ \t]$/.test(cell.text) ? 1 : 0),
+    to: cell.to - (cell.beforePipe && cell.text.length >= 2 && /[ \t]$/.test(cell.text) ? 1 : 0),
   };
 }
 
@@ -1070,6 +1074,34 @@ function keepBlankAfterTable(view) {
   return true;
 }
 
+/**
+ * すべてのセルが空の本体の行の、最初のセルでの Backspace は、行ごと消し、上の行の最後のセルの中身の末尾に移る。
+ * セルの中の削除は | を消さないため、Tab で足した空の行などを、ほかに消す方法がないため
+ */
+function deleteEmptyRow(view) {
+  const { state } = view;
+  if (state.selection.ranges.length > 1 || !state.selection.main.empty) return false;
+  const pos = state.selection.main.head;
+  const here = cellAt(state, pos);
+  if (!here || here.row.kind !== 'body' || here.col > 0) return false;
+  const { cells } = here.row;
+  if (!cells.length || !cells.every((c) => c.closed && !c.text.trim())) return false;
+  if (here.col < 0 && pos > here.row.from) return false;
+  let above = here.structure.rows[here.rowIndex - 1];
+  if (above && above.kind === 'delim') above = here.structure.rows[here.rowIndex - 2];
+  if (!above || !above.cells.length) return false;
+  const line = here.row.line;
+  view.dispatch({
+    changes: { from: line.from - 1, to: line.to },
+    selection: EditorSelection.cursor(contentRange(above.cells[above.cells.length - 1]).to, -1),
+    scrollIntoView: true,
+    userEvent: 'delete.backward',
+    // セルの中に削除をとどめる editInCells を通さない
+    filter: false,
+  });
+  return true;
+}
+
 export function tableCells() {
   return [
     tablePlugin,
@@ -1086,7 +1118,7 @@ export function tableCells() {
       { key: 'End', run: cellBoundary(true, false), shift: cellBoundary(true, true) },
       { mac: 'Cmd-ArrowLeft', run: cellBoundary(false, false), shift: cellBoundary(false, true) },
       { mac: 'Cmd-ArrowRight', run: cellBoundary(true, false), shift: cellBoundary(true, true) },
-      { key: 'Backspace', run: keepBlankAfterTable },
+      { key: 'Backspace', run: (view) => deleteEmptyRow(view) || keepBlankAfterTable(view) },
     ])),
     keepInCells,
     editInCells,

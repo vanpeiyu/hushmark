@@ -9,7 +9,7 @@
 // - 強調・取り消し線・エスケープ・リンクの記号。インラインコードと違って箱を持たないので、
 //   幅を残すと余分な空白に見える。カーソルがその要素に入ったときだけ、その行の後ろの文字が動く。
 
-import { StateEffect, StateField } from '@codemirror/state';
+import { Prec, StateEffect, StateField } from '@codemirror/state';
 import { Decoration, EditorView, WidgetType } from '@codemirror/view';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { linkAttributes, normalizeLabel, openLinkHandler } from './inline.js';
@@ -63,7 +63,7 @@ const previewField = StateField.define({
     if (tr.selection) return rebuildAroundSelection(decorations, tr.startState, tr.state);
     return decorations;
   },
-  provide: (field) => EditorView.decorations.from(field),
+  provide: (field) => Prec.lowest(EditorView.decorations.from(field)),
 });
 
 export function livePreview({ openLink } = {}) {
