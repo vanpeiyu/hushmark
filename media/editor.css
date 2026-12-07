@@ -763,13 +763,17 @@ body.md-style-soft .cm-md-h1 {
   border-radius: var(--md-radius);
 }
 
-/* 引用は、四隅を丸めた淡いアクセントの面（カード）にする。左の線は引かない */
+/*
+ * 引用は、右の角を丸めた淡いアクセントの面（カード）にし、左端にアクセントの線を引く。
+ * コードブロックも同じ色の面なので、線で見分けられるようにする
+ */
 body.md-style-soft .cm-md-quote {
-  --md-quote-bar: 0px;
+  --md-quote-bar: 3px;
+  --md-quote-bar-color: var(--md-accent);
   background-color: var(--md-accent-bg);
 }
-body.md-style-soft .cm-md-quote-begin { border-top-left-radius: var(--md-radius); border-top-right-radius: var(--md-radius); }
-body.md-style-soft .cm-md-quote-end { border-bottom-left-radius: var(--md-radius); border-bottom-right-radius: var(--md-radius); }
+body.md-style-soft .cm-md-quote-begin { border-top-right-radius: var(--md-radius); }
+body.md-style-soft .cm-md-quote-end { border-bottom-right-radius: var(--md-radius); }
 
 /* インラインコードは、角の丸い札の形で、淡いアクセントの面とアクセントの文字 */
 body.md-style-soft .cm-md-inline-code {
