@@ -113,3 +113,16 @@ test('列が多い表でも、決まった時間で配分を返す', () => {
   assert.ok(widths.reduce((s, w) => s + w, 0) <= 120 - 31);
   assert.ok(performance.now() - start < 2000, `${performance.now() - start} ms`);
 });
+
+test('wrapSegments・naturalWidth: <br> の後ろ（hard の単位）は次の行から置き、幅は最も広い行の幅', () => {
+  const lines = (...texts) => texts.flatMap((t, i) => {
+    const s = segmentsOf(t);
+    if (i > 0) { if (!s.length) s.push({ w: 0, space: 0, spaces: 0, graphemes: [] }); s[0].hard = true; }
+    return s;
+  });
+  const cell = lines('abc def', 'ghijk', '', 'x');
+  assert.equal(wrapSegments(cell, 100).lines, 4);
+  assert.equal(naturalWidth(cell), 7);
+  // 行の中では、これまでどおり折り返す
+  assert.equal(wrapSegments(cell, 5).lines, 5);
+});

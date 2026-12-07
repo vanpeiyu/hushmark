@@ -28,6 +28,17 @@ const spaceRun = Decoration.mark({ class: 'cm-md-tspaces' });
 /** セルの先頭の空白 1 つ。幅はセルの箱の左の余白で取る */
 const leadingBlank = Decoration.replace({});
 
+/** セルの中で改行として表示する HTML のタグ（<br>、<br/>、<br />） */
+const BR_TAG = /^<br\s*\/?>$/i;
+
+/** カーソルのない行のセルの中の <br> を、改行として表示する */
+class LineBreakWidget extends WidgetType {
+  eq() { return true; }
+  toDOM() { return document.createElement('br'); }
+  ignoreEvent() { return false; }
+}
+const lineBreak = Decoration.replace({ widget: new LineBreakWidget() });
+
 // ---------------------------------------------------------------------------
 // 表の構造
 
@@ -47,7 +58,8 @@ export function pipePositions(text) {
 /**
  * 行をセルの範囲に分ける。先頭の | より前と最後の | より後ろは、空白だけならセルにしない
  * @returns {{ pipes: number[], spans: {from: number, to: number, closed: boolean}[] }}
- *   行の先頭からのオフセット。範囲は | を含まない。closed は、両側を | で区切られたセルか
+ *   行の先頭からのオフセット。範囲は | を含まない。closed は、両側を | で区切られたセルか。
+ *   beforePipe は、後ろが | で区切られたセルか（行を打っている途中の、閉じていない最後のセルでは false）
  */
 export function cellSpans(text) {
   const pipes = pipePositions(text);
@@ -58,7 +70,7 @@ export function cellSpans(text) {
     const to = bounds[i + 1];
     const outer = i === 0 || i === bounds.length - 2;
     if (outer && text.slice(from, to).trim() === '') continue;
-    spans.push({ from, to, closed: i > 0 && i < bounds.length - 2 });
+    spans.push({ from, to, closed: i > 0 && i < bounds.length - 2, beforePipe: i < bounds.length - 2 });
   }
   return { pipes, spans };
 }
@@ -131,7 +143,7 @@ function tableStructure(state, table) {
       from: child.from,
       text,
       pipes: pipes.map((p) => child.from + p),
-      cells: spans.map((s) => ({ from: child.from + s.from, to: child.from + s.to, closed: s.closed, text: text.slice(s.from, s.to) })),
+      cells: spans.map((s) => ({ from: child.from + s.from, to: child.from + s.to, closed: s.closed, beforePipe: s.beforePipe, text: text.slice(s.from, s.to) })),
     });
   }
   const head = rows.find((r) => r.kind === 'head');
@@ -248,6 +260,17 @@ function tableDecorations(state, table, widths, activeLines, pads) {
         // 列より長い語で始まるセルの 1 行目が空になるため
         const lead = /^[ \t]/.test(cell.text) ? 1 : 0;
         if (lead) spaces.push(leadingBlank.range(cell.from, cell.from + 1));
+        if (!active && cell.text.includes('<')) {
+          syntaxTree(state).iterate({
+            from: cell.from,
+            to: cell.to,
+            enter: (node) => {
+              if (node.name === 'HTMLTag' && node.from >= cell.from && node.to <= cell.to && BR_TAG.test(state.sliceDoc(node.from, node.to))) {
+                spaces.push(lineBreak.range(node.from, node.to));
+              }
+            },
+          });
+        }
         for (const m of cell.text.matchAll(/[ \t]{2,}/g)) {
           const from = Math.max(cell.from + m.index, cell.from + lead);
           const to = cell.from + m.index + m[0].length - 1;
@@ -268,7 +291,7 @@ function tableDecorations(state, table, widths, activeLines, pads) {
       }).range(row.line.to));
     }
   });
-  return { cells: Decoration.set(decorations, true), spaces: Decoration.set(spaces) };
+  return { cells: Decoration.set(decorations, true), spaces: Decoration.set(spaces, true) };
 }
 
 /** 列ごとの、箱の幅に取っておくセルの前後の空白の幅（px）。列の中で最も広いもの */
@@ -289,7 +312,10 @@ function columnPads(table, tabSize) {
 /** 計測に使う文字の幅（px）。フォントが変わったら測り直す */
 const metrics = { font: '', space: 8, segments: new Map() };
 
-/** セルの表示される文字列。強調・リンク・エスケープの記号は幅ごと隠すので除き、インラインコードの ` は幅を残すので残す */
+/**
+ * セルの表示される文字列。強調・リンク・エスケープの記号は幅ごと隠すので除き、インラインコードの ` は幅を残すので残す。
+ * 改行として表示する <br> は \n にする
+ */
 export function visibleText(text) {
   const tree = cellParser.parse(text);
   const hidden = [];
@@ -297,6 +323,7 @@ export function visibleText(text) {
     enter(ref) {
       const { name, from, to } = ref;
       if (name === 'EmphasisMark' || name === 'StrikethroughMark') hidden.push([from, to]);
+      else if (name === 'HTMLTag' && BR_TAG.test(text.slice(from, to))) hidden.push([from, to, '\n']);
       else if (name === 'Escape') hidden.push([from, from + 1]);
       else if (name === 'Link') {
         const marks = ref.node.getChildren('LinkMark');
@@ -313,9 +340,9 @@ export function visibleText(text) {
   hidden.sort((a, b) => a[0] - b[0]);
   let out = '';
   let pos = 0;
-  for (const [from, to] of hidden) {
+  for (const [from, to, replacement = ''] of hidden) {
     if (from < pos) continue;
-    out += text.slice(pos, from);
+    out += text.slice(pos, from) + replacement;
     pos = to;
   }
   return out + text.slice(pos);
@@ -440,13 +467,24 @@ function computeWidths(view, table) {
   const host = measureHost(view);
   // 区切りの行（|---|）も、- が列より長ければ折り返すので、行の数を数えるのに含める
   const rows = table.rows;
-  const cells = rows.map((row) => row.cells.slice(0, table.columns).map((cell) => ({ text: visibleText(cell.text.trim()), head: row.kind === 'head', raw: cell.text })));
-  measureSegments(host, cells.flat());
+  // <br> で分かれた行は別々に測り、2 行目からの最初の単位に hard を付ける
+  const cells = rows.map((row) => row.cells.slice(0, table.columns).map((cell) => {
+    const head = row.kind === 'head';
+    return { parts: visibleText(cell.text.trim()).split('\n').map((text) => ({ text, head })), raw: cell.text };
+  }));
+  measureSegments(host, cells.flat().flatMap((cell) => cell.parts));
+  const segmentsOf = (cell) => cell.parts.flatMap((part, i) => {
+    const segments = metrics.segments.get(segmentKey(part)).map((seg) => ({ ...seg }));
+    if (i === 0) return segments;
+    if (!segments.length) segments.push({ w: 0, space: 0, spaces: 0, graphemes: [] });
+    segments[0].hard = true;
+    return segments;
+  });
   const pads = columnPads(table, view.state.tabSize);
   // 箱の中で文字に使える幅は、列の幅と、前後の余白のうちセルの左の余白（隠した先頭の空白）を除いた分
   const layoutRows = cells.map((row) => {
     const out = row.map((cell, col) => ({
-      segments: withBlanks(metrics.segments.get(segmentKey(cell)), cell.raw),
+      segments: withBlanks(segmentsOf(cell), cell.raw),
       extra: pads[col] - leadingColumns(cell.raw, view.state.tabSize) * metrics.space,
     }));
     while (out.length < table.columns) out.push({ segments: [] });
@@ -905,11 +943,14 @@ const keepInCells = EditorState.transactionFilter.of((tr) => {
   return [tr, { selection: EditorSelection.cursor(target, backward ? -1 : 1), sequential: true }];
 });
 
-/** セルの中で、削除や置き換えで消してよい範囲。先頭の空白 1 つ（隠している）と、中身の後ろの空白 1 つはセルの形として残す */
+/**
+ * セルの中で、削除や置き換えで消してよい範囲。先頭の空白 1 つ（隠している）と、中身の後ろの空白 1 つはセルの形として残す。
+ * ただし、後ろを | で閉じていないセル（行を打っている途中）の後ろの空白は、打ったばかりの文字なので消せるようにする
+ */
 function editableRange(cell) {
   return {
     from: cell.from + (/^[ \t]/.test(cell.text) ? 1 : 0),
-    to: cell.to - (cell.text.length >= 2 && /[ \t]$/.test(cell.text) ? 1 : 0),
+    to: cell.to - (cell.beforePipe && cell.text.length >= 2 && /[ \t]$/.test(cell.text) ? 1 : 0),
   };
 }
 
@@ -1070,6 +1111,34 @@ function keepBlankAfterTable(view) {
   return true;
 }
 
+/**
+ * すべてのセルが空の本体の行の、最初のセルでの Backspace は、行ごと消し、上の行の最後のセルの中身の末尾に移る。
+ * セルの中の削除は | を消さないため、Tab で足した空の行などを、ほかに消す方法がないため
+ */
+function deleteEmptyRow(view) {
+  const { state } = view;
+  if (state.selection.ranges.length > 1 || !state.selection.main.empty) return false;
+  const pos = state.selection.main.head;
+  const here = cellAt(state, pos);
+  if (!here || here.row.kind !== 'body' || here.col > 0) return false;
+  const { cells } = here.row;
+  if (!cells.length || !cells.every((c) => c.closed && !c.text.trim())) return false;
+  if (here.col < 0 && pos > here.row.from) return false;
+  let above = here.structure.rows[here.rowIndex - 1];
+  if (above && above.kind === 'delim') above = here.structure.rows[here.rowIndex - 2];
+  if (!above || !above.cells.length) return false;
+  const line = here.row.line;
+  view.dispatch({
+    changes: { from: line.from - 1, to: line.to },
+    selection: EditorSelection.cursor(contentRange(above.cells[above.cells.length - 1]).to, -1),
+    scrollIntoView: true,
+    userEvent: 'delete.backward',
+    // セルの中に削除をとどめる editInCells を通さない
+    filter: false,
+  });
+  return true;
+}
+
 export function tableCells() {
   return [
     tablePlugin,
@@ -1086,7 +1155,7 @@ export function tableCells() {
       { key: 'End', run: cellBoundary(true, false), shift: cellBoundary(true, true) },
       { mac: 'Cmd-ArrowLeft', run: cellBoundary(false, false), shift: cellBoundary(false, true) },
       { mac: 'Cmd-ArrowRight', run: cellBoundary(true, false), shift: cellBoundary(true, true) },
-      { key: 'Backspace', run: keepBlankAfterTable },
+      { key: 'Backspace', run: (view) => deleteEmptyRow(view) || keepBlankAfterTable(view) },
     ])),
     keepInCells,
     editInCells,

@@ -28,8 +28,9 @@ const SEARCH_BUDGET = 20000;
 const EPSILON = 0.01;
 
 /**
- * @typedef {{ w: number, space: number, spaces: number, graphemes: number[] }} Segment
- *   w は単位の幅（後ろの空白を除く）、space は後ろの空白の幅、spaces は後ろの空白の数、graphemes は 1 文字ずつの幅（px）
+ * @typedef {{ w: number, space: number, spaces: number, graphemes: number[], hard?: boolean }} Segment
+ *   w は単位の幅（後ろの空白を除く）、space は後ろの空白の幅、spaces は後ろの空白の数、graphemes は 1 文字ずつの幅（px）。
+ *   hard は、セルの中の <br> の直後の単位（次の行から置く）
  */
 
 /**
@@ -70,6 +71,14 @@ export function wrapSegments(segments, width) {
     filled = true;
   };
   segments.forEach((seg, i) => {
+    // セルの中の <br> の後ろの単位は、次の行から置く
+    if (seg.hard) {
+      lines++;
+      breaks.push(`${i}!`);
+      cur = 0;
+      filled = false;
+      pending = 0;
+    }
     if (seg.spaces < 2) {
       place(seg.w, seg.graphemes, i);
     } else {
@@ -82,15 +91,24 @@ export function wrapSegments(segments, width) {
   return { lines, breaks: breaks.join(',') };
 }
 
-/** 中身の幅（折り返さないときの幅）。最後の単位の後ろの空白は、ぶら下げる 1 つを除いて数える */
+/**
+ * 中身の幅（折り返さないときの幅）。最後の単位の後ろの空白は、ぶら下げる 1 つを除いて数える。
+ * <br> で分かれた行（hard の単位から始まる行）があれば、最も広い行の幅
+ */
 export function naturalWidth(segments) {
+  let widest = 0;
   let width = 0;
   segments.forEach((seg, i) => {
+    if (seg.hard) {
+      widest = Math.max(widest, width);
+      width = 0;
+    }
     width += seg.w;
-    if (i < segments.length - 1) width += seg.space;
+    const lineEnd = i === segments.length - 1 || segments[i + 1].hard;
+    if (!lineEnd) width += seg.space;
     else if (seg.spaces >= 2) width += (seg.space * (seg.spaces - 1)) / seg.spaces;
   });
-  return width;
+  return Math.max(widest, width);
 }
 
 /**

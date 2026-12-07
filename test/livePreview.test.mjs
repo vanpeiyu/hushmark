@@ -81,6 +81,7 @@ test('visibleText: 幅ごと隠す記号を除き、インラインコードの 
   assert.equal(visibleText('[リンク](https://example.com) の \\| と ~~線~~'), 'リンク の | と 線');
   assert.equal(visibleText('<https://example.com>'), 'https://example.com');
   assert.equal(visibleText('![alt](a.png)'), '![alt](a.png)');
+  assert.equal(visibleText('1<br>2<br/>3<BR />4 `<br>`'), '1\n2\n3\n4 `<br>`');
 });
 
 test('末尾のコードブロックはカーソルがなければフェンスを隠し、あれば表示する', () => {
