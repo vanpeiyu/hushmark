@@ -28,6 +28,17 @@ const spaceRun = Decoration.mark({ class: 'cm-md-tspaces' });
 /** セルの先頭の空白 1 つ。幅はセルの箱の左の余白で取る */
 const leadingBlank = Decoration.replace({});
 
+/** セルの中で改行として表示する HTML のタグ（<br>、<br/>、<br />） */
+const BR_TAG = /^<br\s*\/?>$/i;
+
+/** カーソルのない行のセルの中の <br> を、改行として表示する */
+class LineBreakWidget extends WidgetType {
+  eq() { return true; }
+  toDOM() { return document.createElement('br'); }
+  ignoreEvent() { return false; }
+}
+const lineBreak = Decoration.replace({ widget: new LineBreakWidget() });
+
 // ---------------------------------------------------------------------------
 // 表の構造
 
@@ -249,6 +260,17 @@ function tableDecorations(state, table, widths, activeLines, pads) {
         // 列より長い語で始まるセルの 1 行目が空になるため
         const lead = /^[ \t]/.test(cell.text) ? 1 : 0;
         if (lead) spaces.push(leadingBlank.range(cell.from, cell.from + 1));
+        if (!active && cell.text.includes('<')) {
+          syntaxTree(state).iterate({
+            from: cell.from,
+            to: cell.to,
+            enter: (node) => {
+              if (node.name === 'HTMLTag' && node.from >= cell.from && node.to <= cell.to && BR_TAG.test(state.sliceDoc(node.from, node.to))) {
+                spaces.push(lineBreak.range(node.from, node.to));
+              }
+            },
+          });
+        }
         for (const m of cell.text.matchAll(/[ \t]{2,}/g)) {
           const from = Math.max(cell.from + m.index, cell.from + lead);
           const to = cell.from + m.index + m[0].length - 1;
@@ -269,7 +291,7 @@ function tableDecorations(state, table, widths, activeLines, pads) {
       }).range(row.line.to));
     }
   });
-  return { cells: Decoration.set(decorations, true), spaces: Decoration.set(spaces) };
+  return { cells: Decoration.set(decorations, true), spaces: Decoration.set(spaces, true) };
 }
 
 /** 列ごとの、箱の幅に取っておくセルの前後の空白の幅（px）。列の中で最も広いもの */
@@ -290,7 +312,10 @@ function columnPads(table, tabSize) {
 /** 計測に使う文字の幅（px）。フォントが変わったら測り直す */
 const metrics = { font: '', space: 8, segments: new Map() };
 
-/** セルの表示される文字列。強調・リンク・エスケープの記号は幅ごと隠すので除き、インラインコードの ` は幅を残すので残す */
+/**
+ * セルの表示される文字列。強調・リンク・エスケープの記号は幅ごと隠すので除き、インラインコードの ` は幅を残すので残す。
+ * 改行として表示する <br> は \n にする
+ */
 export function visibleText(text) {
   const tree = cellParser.parse(text);
   const hidden = [];
@@ -298,6 +323,7 @@ export function visibleText(text) {
     enter(ref) {
       const { name, from, to } = ref;
       if (name === 'EmphasisMark' || name === 'StrikethroughMark') hidden.push([from, to]);
+      else if (name === 'HTMLTag' && BR_TAG.test(text.slice(from, to))) hidden.push([from, to, '\n']);
       else if (name === 'Escape') hidden.push([from, from + 1]);
       else if (name === 'Link') {
         const marks = ref.node.getChildren('LinkMark');
@@ -314,9 +340,9 @@ export function visibleText(text) {
   hidden.sort((a, b) => a[0] - b[0]);
   let out = '';
   let pos = 0;
-  for (const [from, to] of hidden) {
+  for (const [from, to, replacement = ''] of hidden) {
     if (from < pos) continue;
-    out += text.slice(pos, from);
+    out += text.slice(pos, from) + replacement;
     pos = to;
   }
   return out + text.slice(pos);
@@ -441,13 +467,24 @@ function computeWidths(view, table) {
   const host = measureHost(view);
   // 区切りの行（|---|）も、- が列より長ければ折り返すので、行の数を数えるのに含める
   const rows = table.rows;
-  const cells = rows.map((row) => row.cells.slice(0, table.columns).map((cell) => ({ text: visibleText(cell.text.trim()), head: row.kind === 'head', raw: cell.text })));
-  measureSegments(host, cells.flat());
+  // <br> で分かれた行は別々に測り、2 行目からの最初の単位に hard を付ける
+  const cells = rows.map((row) => row.cells.slice(0, table.columns).map((cell) => {
+    const head = row.kind === 'head';
+    return { parts: visibleText(cell.text.trim()).split('\n').map((text) => ({ text, head })), raw: cell.text };
+  }));
+  measureSegments(host, cells.flat().flatMap((cell) => cell.parts));
+  const segmentsOf = (cell) => cell.parts.flatMap((part, i) => {
+    const segments = metrics.segments.get(segmentKey(part)).map((seg) => ({ ...seg }));
+    if (i === 0) return segments;
+    if (!segments.length) segments.push({ w: 0, space: 0, spaces: 0, graphemes: [] });
+    segments[0].hard = true;
+    return segments;
+  });
   const pads = columnPads(table, view.state.tabSize);
   // 箱の中で文字に使える幅は、列の幅と、前後の余白のうちセルの左の余白（隠した先頭の空白）を除いた分
   const layoutRows = cells.map((row) => {
     const out = row.map((cell, col) => ({
-      segments: withBlanks(metrics.segments.get(segmentKey(cell)), cell.raw),
+      segments: withBlanks(segmentsOf(cell), cell.raw),
       extra: pads[col] - leadingColumns(cell.raw, view.state.tabSize) * metrics.space,
     }));
     while (out.length < table.columns) out.push({ segments: [] });
