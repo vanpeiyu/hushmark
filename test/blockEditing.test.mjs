@@ -133,3 +133,26 @@ test('insertNewline: 閉じのフェンスを打って Enter を押すと、自�
   assert.equal(run(insertNewline, '- ```\n  code\n  ```|\n  ```'), '- ```\n  code\n  ```\n  |');
   assert.equal(run(insertNewline, '> ```\n> code\n> ```|\n> ```'), '> ```\n> code\n> ```\n> |');
 });
+
+test('insertNewline: 引用が打ったばかりの「> 」の 1 行だけなら、次の行にも「> 」を入れる', () => {
+  assert.equal(run(blockCommands.insertNewline, 'abc\n\n> |'), 'abc\n\n> \n> |');
+  assert.equal(run(blockCommands.insertNewline, '> |'), '> \n> |');
+  assert.equal(run(blockCommands.insertNewline, 'abc\n\n> \n> |'), 'abc\n\n> \n|');
+  assert.equal(run(blockCommands.insertNewline, '> x\n> |'), '> x\n\n|');
+});
+
+test('outdentEmptyItem: 最上位のリストの空の項目では、Shift+Tab で Enter と同じくリストを抜ける', () => {
+  const { outdentEmptyItem } = blockCommands;
+  assert.equal(run(outdentEmptyItem, '1. a\n2. |'), '1. a\n\n|');
+  assert.equal(run(outdentEmptyItem, '- a\n- |'), '- a\n\n|');
+  assert.equal(run(outdentEmptyItem, '1. a\n2. |\n3. b'), '1. a\n\n|\n2. b');
+  assert.equal(run(outdentEmptyItem, '- a\n  - |'), null);
+  assert.equal(run(outdentEmptyItem, '- a\n- b|'), null);
+});
+
+test('deleteItemMarkup: 2 つ目からの空の項目の Backspace では、リストを抜けて行頭に移る', () => {
+  const { deleteItemMarkup } = blockCommands;
+  assert.equal(run(deleteItemMarkup, '1. a\n2. |'), '1. a\n\n|');
+  assert.equal(run(deleteItemMarkup, '- [ ] a\n- [ ] |'), '- [ ] a\n\n|');
+  assert.equal(run(deleteItemMarkup, '- a\n- |b'), null);
+});
