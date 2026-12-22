@@ -190,7 +190,7 @@ function insertNewline({ state, dispatch }) {
     // 空の引用の行：入れ子なら 1 段浅く、そうでなければ引用を抜ける
     if (markup.quoteEnd !== null && !markup.heading && !/\S/.test(content)) {
       const prefix = state.sliceDoc(line.from, markup.quoteEnd);
-      if (pos === line.to && isOnlyLineOfQuote(state, line)) {
+      if (pos === line.to && isOnlyLineOfQuote(state, line, markup.quoteEnd)) {
         // 打ったばかりの「> 」：引用を抜けず、次の行に移って引用を続ける
         const head = /\s$/.test(state.sliceDoc(line.from, line.to)) ? state.sliceDoc(line.from, line.to) : `${prefix} `;
         const insert = br + head;
@@ -253,10 +253,24 @@ function insertNewline({ state, dispatch }) {
   return continueMarkup({ state, dispatch });
 }
 
-/** line が、前後の行に続かない引用の 1 行だけ（前後の行が > で始まらない）か */
-function isOnlyLineOfQuote(state, line) {
-  const quoted = (n) => n >= 1 && n <= state.doc.lines && /^\s{0,3}>/.test(state.doc.line(n).text);
-  return !quoted(line.number - 1) && !quoted(line.number + 1);
+/** line の引用（いちばん外側）が、その 1 行だけか */
+function isOnlyLineOfQuote(state, line, quoteEnd) {
+  let quote = null;
+  for (let node = syntaxTree(state).resolveInner(quoteEnd, -1); node; node = node.parent) {
+    if (node.name === 'Blockquote') quote = node;
+  }
+  return !!quote && quote.from >= line.from && quote.to <= line.to;
+}
+
+/**
+ * 最上位のリストの項目で、記号の前が字下げと引用の > だけ、記号の後ろに引用の > がない（「- > 」は引用を入れた項目）か。
+ * 引用やリストの中のリスト（「- > - 」など）は除く
+ */
+function isPlainEmptyItem(state, line, markup) {
+  if (isNested(markup.item) || (markup.quoteEnd !== null && markup.quoteEnd > markup.listMark.from)) return false;
+  if (!/^[\s>]*$/.test(state.sliceDoc(line.from, markup.listMark.from))) return false;
+  for (let node = markup.item.parent; node; node = node.parent) if (node.name === 'ListItem') return false;
+  return true;
 }
 
 const isNested = (item) => !!(item.parent && item.parent.parent && item.parent.parent.name === 'ListItem');
@@ -268,7 +282,7 @@ const isNested = (item) => !!(item.parent && item.parent.parent && item.parent.p
 function exitEmptyItem(state, dispatch, line, markup, userEvent) {
   const { item } = markup;
   const quote = state.sliceDoc(line.from, markup.listMark.from).replace(/\s+$/, '');
-  const prevBlank = line.number > 1 && !/[^\s>]/.test(state.doc.line(line.number - 1).text);
+  const prevBlank = line.number === 1 || !/[^\s>]/.test(state.doc.line(line.number - 1).text);
   const rest = quote ? `${quote} ` : '';
   const insert = prevBlank ? rest : `${quote}${state.lineBreak}${rest}`;
   const changes = [{ from: line.from, to: line.to, insert }];
@@ -283,7 +297,7 @@ function emptyTopItem(state) {
   const line = state.doc.lineAt(pos);
   const markup = lineMarkup(state, line);
   if (!markup || !markup.listMark || markup.heading || pos < markup.contentStart) return null;
-  if (/\S/.test(state.sliceDoc(markup.contentStart, line.to)) || isNested(markup.item)) return null;
+  if (/\S/.test(state.sliceDoc(markup.contentStart, line.to)) || !isPlainEmptyItem(state, line, markup)) return null;
   return { line, markup };
 }
 
@@ -344,7 +358,7 @@ function deleteItemMarkup({ state, dispatch }) {
     const nested = item.parent.parent && item.parent.parent.name === 'ListItem';
     // 2 つ目からの空の項目：リストを抜ける（Enter と同じ）。記号を空白にすると、前の項目の続きの空の行になり、
     // 行頭に戻れないため
-    if (prev && !nested && !/\S/.test(state.sliceDoc(pos, line.to))) {
+    if (prev && !nested && !/\S/.test(state.sliceDoc(pos, line.to)) && isPlainEmptyItem(state, line, markup)) {
       exitEmptyItem(state, dispatch, line, markup, 'delete.backward');
       return true;
     }

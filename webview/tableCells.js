@@ -970,13 +970,13 @@ function confineToCells(state, range, change, isDelete) {
     if (change.from >= from && change.to <= to) return null;
     // 中身の先頭での Backspace と、中身の末尾での Delete は、隣の | を消す（表が崩れても、どの 1 文字も消せるように）。
     // 間の空白は隠しているので、空白ではなく | を消す
-    const backward = change.to <= range.head;
-    if (backward && range.head <= from && change.from < from) {
-      const pipe = cell.from - 1;
-      return pipe >= here.row.line.from && state.sliceDoc(pipe, pipe + 1) === '|' ? [{ from: pipe, to: pipe + 1, insert: '' }] : null;
+    const pipeBefore = cell.from - 1;
+    if (change.to <= range.head && range.head <= from && change.from < from &&
+        pipeBefore >= here.row.line.from && state.sliceDoc(pipeBefore, pipeBefore + 1) === '|') {
+      return [{ from: pipeBefore, to: pipeBefore + 1, insert: '' }];
     }
-    if (!backward && range.head >= to && change.to > to) {
-      return state.sliceDoc(cell.to, cell.to + 1) === '|' ? [{ from: cell.to, to: cell.to + 1, insert: '' }] : null;
+    if (change.from >= range.head && range.head >= to && change.to > to && state.sliceDoc(cell.to, cell.to + 1) === '|') {
+      return [{ from: cell.to, to: cell.to + 1, insert: '' }];
     }
     // 残しておく空白の中にカーソルがあるとき（末尾の空白の後ろでの Backspace など）は、その手前の文字を消す
     if (change.from >= to && change.to > to && range.head > to) {

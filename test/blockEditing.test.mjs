@@ -156,3 +156,21 @@ test('deleteItemMarkup: 2 つ目からの空の項目の Backspace では、リ�
   assert.equal(run(deleteItemMarkup, '- [ ] a\n- [ ] |'), '- [ ] a\n\n|');
   assert.equal(run(deleteItemMarkup, '- a\n- |b'), null);
 });
+
+test('insertNewline: 引用の 1 行だけかは、構文木の引用で判定する', () => {
+  const { insertNewline } = blockCommands;
+  // 字下げした引用や、項目の中の引用の 2 行目では、これまでどおり引用を抜ける
+  assert.notEqual(run(insertNewline, '- a\n  - b\n    > x\n    > |'), '- a\n  - b\n    > x\n    > \n    > |');
+  assert.notEqual(run(insertNewline, '- > x\n  > |'), '- > x\n  > \n  > |');
+  // タブで字下げしたコードブロックの後ろの「> 」は、1 行だけの引用
+  assert.equal(run(insertNewline, '\t> code\n\n> |'), '\t> code\n\n> \n> |');
+});
+
+test('outdentEmptyItem と deleteItemMarkup: 引用を入れた項目や、引用の中のリストでは働かない', () => {
+  const { outdentEmptyItem, deleteItemMarkup } = blockCommands;
+  assert.equal(run(outdentEmptyItem, '- a\n- > |'), null);
+  assert.equal(run(deleteItemMarkup, '- a\n- > |'), null);
+  assert.equal(run(outdentEmptyItem, '- a\n- > - |'), null);
+  // 文書の 1 行目では、前に空行を入れない
+  assert.equal(run(outdentEmptyItem, '- |'), '|');
+});

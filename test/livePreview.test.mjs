@@ -250,4 +250,13 @@ test('表のセルの中身の先頭の Backspace と末尾の Delete は、隣�
   assert.equal(del(3, false), '| x  y | z |');
   // 中身の途中では、これまでどおりセルの中の文字を消す
   assert.equal(del(11, true), '| x | y |  |');
+  // 外側の | がない行の先頭の Backspace では、改行を消さない
+  const bare = 'a | b\n---|---\nx | y\n';
+  const at = bare.indexOf('x | y');
+  const state = parsedState({ doc: bare, selection: EditorSelection.cursor(at), extensions: [markdownSupport(), tableCells()] });
+  assert.equal(state.update({ changes: { from: at - 1, to: at }, userEvent: 'delete.backward' }).state.doc.toString(), bare);
+  // カーソルの前後にまたがる削除（行の削除など）では、| を消さない
+  const spanState = parsedState({ doc, selection: EditorSelection.cursor(row + 3), extensions: [markdownSupport(), tableCells()] });
+  const spanned = spanState.update({ changes: { from: row + 2, to: row + 4 }, userEvent: 'delete' }).state.doc.toString().split('\n')[2];
+  assert.ok(spanned.split('|').length === 5, spanned);
 });
