@@ -233,3 +233,21 @@ test('表のセルの末尾（| の直前）のカーソルは、前の文字の
   assert.equal(at(1).assoc, 0);
   assert.equal(at(doc.indexOf('| y')).assoc, 0);
 });
+
+test('表のセルの中身の先頭の Backspace と末尾の Delete は、隣の | を消す', () => {
+  const doc = '| a | b |\n|---|---|\n| x | y | z |\n';
+  const row = doc.indexOf('| x');
+  /** row からの位置 at にカーソルを置き、1 文字消す（backward なら Backspace） */
+  const del = (at, backward) => {
+    const state = parsedState({ doc, selection: EditorSelection.cursor(row + at), extensions: [markdownSupport(), tableCells()] });
+    const pos = row + at;
+    const change = backward ? { from: pos - 1, to: pos } : { from: pos, to: pos + 1 };
+    return state.update({ changes: change, userEvent: backward ? 'delete.backward' : 'delete.forward' }).state.doc.toString().split('\n')[2];
+  };
+  assert.equal(del(10, true), '| x | y  z |');
+  assert.equal(del(2, true), ' x | y | z |');
+  assert.equal(del(11, false), '| x | y | z ');
+  assert.equal(del(3, false), '| x  y | z |');
+  // 中身の途中では、これまでどおりセルの中の文字を消す
+  assert.equal(del(11, true), '| x | y |  |');
+});

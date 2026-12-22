@@ -956,7 +956,7 @@ function editableRange(cell) {
 
 /**
  * 1 つのカーソル（選択範囲）による変更を、表のセルの中にとどめる。直さなくてよければ null
- * - セルの中のカーソルからの削除は、そのセルの中だけ（セルの先頭の Backspace や末尾の Delete で | や改行を消さない）
+ * - セルの中のカーソルからの削除は、そのセルの中だけ。ただし、中身の先頭の Backspace と末尾の Delete は、隣の | を消す
  * - 表の 1 行の中でセルをまたぐ選択範囲の削除や打ち換えは、各セルの中身だけを消し、| は残す
  */
 function confineToCells(state, range, change, isDelete) {
@@ -965,8 +965,19 @@ function confineToCells(state, range, change, isDelete) {
   if (range.empty) {
     // カーソルでの入力は直さない（行を打っている途中の、閉じていないセルにも打てるように）
     if (here.col < 0 || !isDelete) return null;
-    const { from, to } = editableRange(here.row.cells[here.col]);
+    const cell = here.row.cells[here.col];
+    const { from, to } = editableRange(cell);
     if (change.from >= from && change.to <= to) return null;
+    // 中身の先頭での Backspace と、中身の末尾での Delete は、隣の | を消す（表が崩れても、どの 1 文字も消せるように）。
+    // 間の空白は隠しているので、空白ではなく | を消す
+    const backward = change.to <= range.head;
+    if (backward && range.head <= from && change.from < from) {
+      const pipe = cell.from - 1;
+      return pipe >= here.row.line.from && state.sliceDoc(pipe, pipe + 1) === '|' ? [{ from: pipe, to: pipe + 1, insert: '' }] : null;
+    }
+    if (!backward && range.head >= to && change.to > to) {
+      return state.sliceDoc(cell.to, cell.to + 1) === '|' ? [{ from: cell.to, to: cell.to + 1, insert: '' }] : null;
+    }
     // 残しておく空白の中にカーソルがあるとき（末尾の空白の後ろでの Backspace など）は、その手前の文字を消す
     if (change.from >= to && change.to > to && range.head > to) {
       const length = change.to - change.from;
