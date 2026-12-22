@@ -923,6 +923,10 @@ async function findInFiles({ query, replace }) {
 function fileTarget(rawFile, documentUri) {
   const filePart = decodeURIComponent(rawFile);
   if (!/^([a-z]:)?[\\/]/i.test(filePart)) return vscode.Uri.joinPath(documentUri, '..', filePart);
+  // / で始まるパスは、文書を含むワークスペースのフォルダーからのパスとする（VSCode の Markdown のプレビューと同じ）。
+  // ワークスペースのフォルダーの外の文書では、ファイルの絶対パスとする
+  const folder = filePart.startsWith('/') && vscode.workspace.getWorkspaceFolder(documentUri);
+  if (folder) return vscode.Uri.joinPath(folder.uri, filePart);
   if (documentUri.scheme === 'file') return vscode.Uri.file(filePart);
   // Remote-SSH などでは、文書と同じリモートの絶対パスとして開く
   return documentUri.with({ path: filePart.replace(/\\/g, '/'), query: '', fragment: '' });

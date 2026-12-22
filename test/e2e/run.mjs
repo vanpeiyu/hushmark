@@ -730,6 +730,10 @@ if (!remote) {
   check('画像のリンクにマウスを載せると、画像を表示する', shown.length === 1 && shown[0] === 4, shown);
   const missing = await hoverImage(1);
   check('読めない画像では何も表示しない', missing.length === 0, missing);
+  // / で始まるパスは、ワークスペースのフォルダーからのパス（VSCode の Markdown のプレビューと同じ）
+  await loadDoc(['![root](/pic.png)', '', '後']);
+  const fromRoot = await hoverImage(0);
+  check('/ で始まる画像のパスは、ワークスペースのフォルダーから探す', fromRoot.length === 1 && fromRoot[0] === 4, fromRoot);
   // 表のセルの中の画像も同じ
   await loadDoc(['| 色 | 画像 |', '|---|---|', '| 赤 | ![red](pic.png) |', '', '後']);
   const cellImage = await web("document.querySelector('.cm-md-trow .cm-md-image')?.textContent");
