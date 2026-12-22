@@ -661,6 +661,12 @@ const bareUrl = await web("[...document.querySelectorAll('.cm-md-trow .cm-md-lin
 check('表のセルの裸の URL をリンクとして描く', bareUrl === 'https://example.com', bareUrl);
 check('ソースで省略されたセルは、空の箱で列をそろえる', (await web("document.querySelectorAll('.cm-md-tcell-missing').length")) === 2 && (await tableState()).aligned);
 
+// 空白 1 つだけのセルも、箱を描いて列をそろえる（カーソルのある行でも、ない行でも）
+await loadDoc(['| 見出し | b |', '|---|---|', '| | d |', '', '後']);
+check('空白だけのセル: 列をそろえる', (await tableState()).aligned, await tableState());
+await clickPos(await web('__hushmarkView.state.doc.line(3).from + 3'));
+check('空白だけのセル: カーソルのある行でも列をそろえる', (await tableState()).aligned, await tableState());
+
 // 18. 引用の中の表も、表の行として描く
 const quotedDoc = ['前', '', '> | a | b |', '> |---|---|', '> | 1 | 2 |', '', '後'];
 await loadDoc(quotedDoc);

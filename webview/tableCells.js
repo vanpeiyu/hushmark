@@ -275,8 +275,9 @@ function tableDecorations(state, table, widths, activeLines, pads) {
       const width = extra ? null : boxWidth(col);
       if (cell.to > cell.from) {
         // カーソルのある行では、先頭の空白を箱の左の余白ではなく、箱の前の幅として描く（LeadingSpaceWidget）
-        const lead = /^[ \t]/.test(cell.text) ? 1 : 0;
-        const leadColumns = leadingColumns(cell.text, state.tabSize);
+        // 空白だけのセルでは隠さない（隠すと箱の中に文字がなくなり、箱が描かれないため）
+        const lead = /^[ \t]/.test(cell.text) && /\S/.test(cell.text) ? 1 : 0;
+        const leadColumns = lead ? leadingColumns(cell.text, state.tabSize) : 0;
         const style = active
           ? (width ? `width: calc(${width} - ${leadColumns}ch);` : '')
           : (width ? `width: ${width};` : '') + leadingStyle(leadColumns);
@@ -923,10 +924,10 @@ const keepInCells = EditorState.transactionFilter.of((tr) => {
   };
   // 行の先頭で ← ：前の行の最後のセルへ（表の外なら、前の行の末尾へ）
   const previousRow = () => cellIn(here.rowIndex - 1, -1, Infinity, true, false) ??
-    (row.line.number > 1 ? row.line.from - 1 : contentRange(row.cells[0]).from);
+    (row.line.number > 1 ? row.line.from - 1 : row.cells[0].from);
   // 行の最後で → ：次の行の最初のセルへ（表の外なら、次の行の先頭へ）
   const nextRow = () => cellIn(here.rowIndex + 1, 1, 0, false, false) ??
-    (row.line.number < state.doc.lines ? row.line.to + 1 : contentRange(row.cells[row.cells.length - 1]).to);
+    (row.line.number < state.doc.lines ? row.line.to + 1 : row.cells[row.cells.length - 1].to);
   let target = pos;
   if (row.kind === 'delim' && !sameLine) {
     // クリックでは、区切りの行のセルの中なら入れる（揃え位置を変えるため）。行の左右の余白なら、近い行のセルへ
