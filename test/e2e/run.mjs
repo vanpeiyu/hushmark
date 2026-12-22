@@ -111,13 +111,22 @@ const tableState = () => web(`(() => {
   const v = __hushmarkView;
   const head = v.state.selection.main.head;
   const rows = [...document.querySelectorAll('.cm-md-trow')];
+  // セルの箱。カーソルのある行では、箱の前に描く先頭の空白（.cm-md-tlead）も含める
+  const boxOf = (cell) => {
+    const r = cell.getBoundingClientRect();
+    let prev = cell.previousElementSibling;
+    while (prev && prev.classList.contains('cm-widgetBuffer')) prev = prev.previousElementSibling;
+    if (!prev || !prev.classList.contains('cm-md-tlead')) return r;
+    const l = prev.getBoundingClientRect();
+    return { left: l.left, width: r.right - l.left };
+  };
   // 列ごとのセルの箱の左端。そろっていれば、どの行でも同じ
   const lefts = rows.filter((r) => !r.classList.contains('cm-md-trow-delim'))
-    .map((r) => [...r.querySelectorAll(':scope > .cm-md-tcell')].map((c) => Math.round(c.getBoundingClientRect().left)));
+    .map((r) => [...r.querySelectorAll(':scope > .cm-md-tcell')].map((c) => Math.round(boxOf(c).left)));
   return {
     rows: rows.length,
     aligned: lefts.every((l) => l.every((x, i) => x === lefts[0][i])),
-    widths: rows.length ? [...rows[0].querySelectorAll(':scope > .cm-md-tcell')].map((c) => Math.round(c.getBoundingClientRect().width)) : [],
+    widths: rows.length ? [...rows[0].querySelectorAll(':scope > .cm-md-tcell')].map((c) => Math.round(boxOf(c).width)) : [],
     shownPipes: document.querySelectorAll('.cm-md-tpipe-shown').length,
     line: v.state.doc.lineAt(head).number,
     selected: v.state.sliceDoc(v.state.selection.main.from, v.state.selection.main.to),
@@ -609,13 +618,21 @@ check('見出しの空白の前後: 描かれるカーソルが空白の幅だ�
   afterMarks > betweenMarks, { beforeText, afterMarks, betweenMarks, spaceWidth });
 
 // 16. 表のセルの端で → を押していくと、| をまたいで次のセルに入る（テキストエディタと同じくソースの順に動く）。
-// 中身の後ろの空白の後ろと、| の直後（隠した空白の前）には止まらないので、1 回で次のセルの先頭に移る
+// | の前後の空白の前後にも止まる（空白があるかが分かり、消せるように）
 const arrowTableDoc = ['| 果物 | 値 |', '|---|---|', '| りんご | 12 |', '', '後'];
 await loadDoc(arrowTableDoc);
 await clickPos(await cellPos('りんご', 3));
-await press(cdp, 'ArrowRight');
-await sleep(150);
-check('セルの末尾から → を 1 回: 次のセルの先頭（空白と | をまたぐ）', (await web('__hushmarkView.state.selection.main.head')) === (await cellPos('12')));
+const stops = [];
+for (let i = 0; i < 3; i++) {
+  await press(cdp, 'ArrowRight');
+  await sleep(100);
+  stops.push(await web('__hushmarkView.state.selection.main.head'));
+}
+const appleEnd = await cellPos('りんご', 3);
+check('セルの末尾から → を 3 回: 空白の後ろ、| の後ろ、空白の後ろ（次のセルの先頭）に止まる',
+  stops.join() === [appleEnd + 1, appleEnd + 2, await cellPos('12')].join(), { stops, appleEnd });
+const leadGap = JSON.parse(await web(`JSON.stringify((() => { const v = __hushmarkView; const p = v.state.selection.main.head; return { before: v.coordsAtPos(p - 1, 1).left, after: v.coordsAtPos(p, -1).left }; })())`));
+check('| と空白の間のカーソルは、空白の幅だけ左に描く', leadGap.after - leadGap.before > 3, leadGap);
 // 最後の | の後ろをクリックしても、カーソルは最後のセルの中に置く（| の外で打つと新しい列になるため）
 await clickPos(await web('__hushmarkView.state.doc.line(3).to'));
 await sleep(150);
@@ -623,9 +640,10 @@ check('表の行末をクリック: 最後のセルの末尾に置く', (await w
 // 区切りの行には、↑ ↓ では入らず、← → で行の端を越えたときに入る（揃え位置をキーボードでも変えられるように）
 await clickPos(await cellPos('値', 1));
 await press(cdp, 'ArrowRight');
+await press(cdp, 'ArrowRight');
 await sleep(150);
 const delimFrom = await web('__hushmarkView.state.doc.line(2).from');
-check('見出しの行の末尾から →: 区切りの行の最初のセルに入る', (await web('__hushmarkView.state.selection.main.head')) === delimFrom + 1);
+check('見出しの行の末尾から → を 2 回（空白と最後の |）: 区切りの行の最初のセルに入る', (await web('__hushmarkView.state.selection.main.head')) === delimFrom + 1);
 await press(cdp, 'Home');
 await type(cdp, ':');
 await sleep(150);

@@ -28,6 +28,26 @@ const spaceRun = Decoration.mark({ class: 'cm-md-tspaces' });
 /** セルの先頭の空白 1 つ。幅はセルの箱の左の余白で取る */
 const leadingBlank = Decoration.replace({});
 
+/**
+ * カーソルのある行のセルの先頭の空白 1 つ。空白があるかが分かり、| との間にカーソルを置けるよう、箱の左の余白ではなく
+ * 箱の前の 1 文字分の幅として描く（箱の中の文字にすると、その後ろが折り返す位置になるため。leadingBlank を参照）。
+ * 箱の幅は、その分だけ狭める
+ */
+class LeadingSpaceWidget extends WidgetType {
+  constructor(columns) {
+    super();
+    this.columns = columns;
+  }
+  eq(other) { return other.columns === this.columns; }
+  toDOM() {
+    const span = document.createElement('span');
+    span.className = 'cm-md-tlead';
+    span.style.width = `${this.columns}ch`;
+    return span;
+  }
+  ignoreEvent() { return false; }
+}
+
 /** セルの中で改行として表示する HTML のタグ（<br>、<br/>、<br />） */
 const BR_TAG = /^<br\s*\/?>$/i;
 
@@ -254,12 +274,16 @@ function tableDecorations(state, table, widths, activeLines, pads) {
       if (align) classes.push(`cm-md-tcell-${align}`);
       const width = extra ? null : boxWidth(col);
       if (cell.to > cell.from) {
-        const style = (width ? `width: ${width};` : '') + leadingStyle(leadingColumns(cell.text, state.tabSize));
+        // カーソルのある行では、先頭の空白を箱の左の余白ではなく、箱の前の幅として描く（LeadingSpaceWidget）
+        const lead = /^[ \t]/.test(cell.text) ? 1 : 0;
+        const leadColumns = leadingColumns(cell.text, state.tabSize);
+        const style = active
+          ? (width ? `width: calc(${width} - ${leadColumns}ch);` : '')
+          : (width ? `width: ${width};` : '') + leadingStyle(leadColumns);
         decorations.push(Decoration.mark({ class: classes.join(' '), attributes: style ? { style } : undefined }).range(cell.from, cell.to));
         // 先頭の空白 1 つは、幅を箱の余白にして隠す。文字として残すと、その後ろが折り返す位置になり、
         // 列より長い語で始まるセルの 1 行目が空になるため
-        const lead = /^[ \t]/.test(cell.text) ? 1 : 0;
-        if (lead) spaces.push(leadingBlank.range(cell.from, cell.from + 1));
+        if (lead) spaces.push((active ? Decoration.replace({ widget: new LeadingSpaceWidget(leadColumns) }) : leadingBlank).range(cell.from, cell.from + 1));
         if (!active && cell.text.includes('<')) {
           syntaxTree(state).iterate({
             from: cell.from,
@@ -872,8 +896,6 @@ function cellBoundary(forward, extend) {
  *   ← → で行の端を越えたときは、隣の行へ
  * - ↑ ↓ などで区切りの行（|---|）に入ったときは、動いてきた向きの次の行へ（そこで打つと表全体が崩れるため）。
  *   揃え位置を変えられるよう、← → で行の端を越えたときとクリックでは入れる
- * - | の直後（隠した空白の前）は、その空白の後ろへ（同じ場所に描かれ、→ を押しても動かないように見えるため）。
- *   ← で来たときは前のセルの末尾へ
  */
 const keepInCells = EditorState.transactionFilter.of((tr) => {
   if (tr.docChanged || !tr.selection || !tr.isUserEvent('select')) return tr;
@@ -926,86 +948,33 @@ const keepInCells = EditorState.transactionFilter.of((tr) => {
     } else {
       target = after ? contentRange(row.cells[row.cells.length - 1]).to : contentRange(row.cells[0]).from;
     }
-  } else {
-    const cell = row.cells[here.col];
-    const next = row.cells[here.col + 1];
-    if (pos === cell.to && pos > cell.from && /\S[ \t]$/.test(cell.text)) {
-      // 中身の後ろの空白の後ろ（| の直前）には止まらない。→ なら次のセルの先頭へ、← やクリックなら中身の末尾へ
-      if (!backward && !pointer && sameLine) target = next ? contentRange(next).from : nextRow();
-      else target = contentRange(cell).to;
-    } else if (pos === cell.from && /^[ \t]/.test(cell.text)) {
-      const prev = row.cells[here.col - 1];
-      if (!backward || pointer) target = cell.from + 1;
-      else target = prev ? contentRange(prev).to : previousRow();
-    }
   }
   if (target === pos) return tr;
   return [tr, { selection: EditorSelection.cursor(target, backward ? -1 : 1), sequential: true }];
 });
 
 /**
- * セルの中で、削除や置き換えで消してよい範囲。先頭の空白 1 つ（隠している）と、中身の後ろの空白 1 つはセルの形として残す。
- * ただし、後ろを | で閉じていないセル（行を打っている途中）の後ろの空白は、打ったばかりの文字なので消せるようにする
- */
-function editableRange(cell) {
-  return {
-    from: cell.from + (/^[ \t]/.test(cell.text) ? 1 : 0),
-    to: cell.to - (cell.beforePipe && cell.text.length >= 2 && /[ \t]$/.test(cell.text) ? 1 : 0),
-  };
-}
-
-/**
- * 1 つのカーソル（選択範囲）による変更を、表のセルの中にとどめる。直さなくてよければ null
- * - セルの中のカーソルからの削除は、そのセルの中だけ。ただし、中身の先頭の Backspace と末尾の Delete は、隣の | を消す
- * - 表の 1 行の中でセルをまたぐ選択範囲の削除や打ち換えは、各セルの中身だけを消し、| は残す
+ * 1 つのカーソルによる削除を直す。直さなくてよければ null。
+ * セルの先頭からの Backspace と、末尾からの Delete は、隣の | だけを消す（単語ごとの削除などで、| の向こうの文字まで
+ * 消さないように）。表が崩れても、どの 1 文字もキーで消せるようにする。選択範囲の削除は直さない
  */
 function confineToCells(state, range, change, isDelete) {
+  if (!range.empty || !isDelete) return null;
   const here = cellAt(state, range.from);
-  if (!here || here.row.kind === 'delim') return null;
-  if (range.empty) {
-    // カーソルでの入力は直さない（行を打っている途中の、閉じていないセルにも打てるように）
-    if (here.col < 0 || !isDelete) return null;
-    const cell = here.row.cells[here.col];
-    const { from, to } = editableRange(cell);
-    if (change.from >= from && change.to <= to) return null;
-    // 中身の先頭での Backspace と、中身の末尾での Delete は、隣の | を消す（表が崩れても、どの 1 文字も消せるように）。
-    // 間の空白は隠しているので、空白ではなく | を消す
-    const pipeBefore = cell.from - 1;
-    if (change.to <= range.head && range.head <= from && change.from < from &&
-        pipeBefore >= here.row.line.from && state.sliceDoc(pipeBefore, pipeBefore + 1) === '|') {
-      return [{ from: pipeBefore, to: pipeBefore + 1, insert: '' }];
-    }
-    if (change.from >= range.head && range.head >= to && change.to > to && state.sliceDoc(cell.to, cell.to + 1) === '|') {
-      return [{ from: cell.to, to: cell.to + 1, insert: '' }];
-    }
-    // 残しておく空白の中にカーソルがあるとき（末尾の空白の後ろでの Backspace など）は、その手前の文字を消す
-    if (change.from >= to && change.to > to && range.head > to) {
-      const length = change.to - change.from;
-      return to - length >= from ? [{ from: to - length, to, insert: change.insert }] : [];
-    }
-    if (change.to <= from && change.from < from && range.head < from) {
-      const length = change.to - change.from;
-      return from + length <= to ? [{ from, to: from + length, insert: change.insert }] : [];
-    }
-    const clamped = { from: Math.max(change.from, from), to: Math.min(change.to, to), insert: change.insert };
-    return clamped.to > clamped.from || clamped.insert ? [clamped] : [];
+  if (!here || here.row.kind === 'delim' || here.col < 0) return null;
+  const cell = here.row.cells[here.col];
+  if (change.to <= range.head && range.head === cell.from && change.from < cell.from &&
+      cell.from - 1 >= here.row.line.from && state.sliceDoc(cell.from - 1, cell.from) === '|') {
+    return [{ from: cell.from - 1, to: cell.from, insert: '' }];
   }
-  if (range.to > here.row.line.to) return null;
-  const cells = here.row.cells.filter((c) => c.to >= range.from && c.from <= range.to);
-  const pipes = here.row.pipes.filter((p) => p >= range.from && p < range.to);
-  if (!pipes.length || !cells.length) return null;
-  const parts = cells.map((c) => {
-    const { from, to } = editableRange(c);
-    return { from: Math.max(range.from, from), to: Math.min(range.to, to), insert: '' };
-  }).filter((p) => p.to >= p.from);
-  if (!parts.length) return null;
-  parts[0].insert = change.insert;
-  return parts.filter((p) => p.to > p.from || p.insert);
+  if (change.from >= range.head && range.head === cell.to && change.to > cell.to && state.sliceDoc(cell.to, cell.to + 1) === '|') {
+    return [{ from: cell.to, to: cell.to + 1, insert: '' }];
+  }
+  return null;
 }
 
 /**
- * 表のセルの中から始めた削除や、セルをまたぐ選択範囲の打ち換えを、セルの中にとどめる（confineToCells）。
- * 複数のカーソルでも、カーソルごとに直す。選択範囲を消すときは、| を残して各セルの中身を消す。
+ * 表のセルの端からの削除を、隣の | だけにする（confineToCells）。複数のカーソルでも、カーソルごとに直す。
  * 行をつなげる Backspace の後で、カーソルが表の行の最後の | の後ろに来たときは、最後のセルの中身の末尾に移す
  * （そこで打った文字が新しい列になるため）
  */
@@ -1098,31 +1067,6 @@ function multiCursorEnter(view) {
 }
 
 /**
- * 表と後ろの段落の間の空行を Backspace で消さない（空行の先頭でも、段落の先頭でも）。消すと、段落が表の行になるため。
- * 代わりに、表の最後のセルの末尾に移る
- */
-function keepBlankAfterTable(view) {
-  const { state } = view;
-  if (state.selection.ranges.length > 1 || !state.selection.main.empty) return false;
-  const pos = state.selection.main.head;
-  let line = state.doc.lineAt(pos);
-  if (pos !== line.from || line.number < 3) return false;
-  if (line.text.trim()) {
-    // 段落の先頭：上の行が空行なら、その空行について調べる
-    line = state.doc.line(line.number - 1);
-    if (line.text.trim()) return false;
-  } else {
-    if (line.number === state.doc.lines || !state.doc.line(line.number + 1).text.trim()) return false;
-  }
-  const prev = state.doc.line(line.number - 1);
-  const here = prev.text.includes('|') && cellAt(state, prev.to);
-  if (!here || here.rowIndex !== here.structure.rows.length - 1 || !here.row.cells.length) return false;
-  const target = contentRange(here.row.cells[here.row.cells.length - 1]).to;
-  view.dispatch({ selection: EditorSelection.cursor(target, -1), scrollIntoView: true, userEvent: 'select' });
-  return true;
-}
-
-/**
  * すべてのセルが空の本体の行の、最初のセルでの Backspace は、行ごと消し、上の行の最後のセルの中身の末尾に移る。
  * セルの中の削除は | を消さないため、Tab で足した空の行などを、ほかに消す方法がないため
  */
@@ -1166,7 +1110,7 @@ export function tableCells() {
       { key: 'End', run: cellBoundary(true, false), shift: cellBoundary(true, true) },
       { mac: 'Cmd-ArrowLeft', run: cellBoundary(false, false), shift: cellBoundary(false, true) },
       { mac: 'Cmd-ArrowRight', run: cellBoundary(true, false), shift: cellBoundary(true, true) },
-      { key: 'Backspace', run: (view) => deleteEmptyRow(view) || keepBlankAfterTable(view) },
+      { key: 'Backspace', run: deleteEmptyRow },
     ])),
     keepInCells,
     editInCells,

@@ -234,29 +234,23 @@ test('表のセルの末尾（| の直前）のカーソルは、前の文字の
   assert.equal(at(doc.indexOf('| y')).assoc, 0);
 });
 
-test('表のセルの中身の先頭の Backspace と末尾の Delete は、隣の | を消す', () => {
+test('表のセルでは、| と前後の空白をどれもキーで消せる', () => {
   const doc = '| a | b |\n|---|---|\n| x | y | z |\n';
   const row = doc.indexOf('| x');
-  /** row からの位置 at にカーソルを置き、1 文字消す（backward なら Backspace） */
-  const del = (at, backward) => {
+  /** row からの位置 at にカーソルを置き、from〜to（row からの位置）を消す */
+  const del = (at, from, to) => {
     const state = parsedState({ doc, selection: EditorSelection.cursor(row + at), extensions: [markdownSupport(), tableCells()] });
-    const pos = row + at;
-    const change = backward ? { from: pos - 1, to: pos } : { from: pos, to: pos + 1 };
-    return state.update({ changes: change, userEvent: backward ? 'delete.backward' : 'delete.forward' }).state.doc.toString().split('\n')[2];
+    return state.update({ changes: { from: row + from, to: row + to }, userEvent: to <= at ? 'delete.backward' : 'delete.forward' }).state.doc.toString().split('\n')[2];
   };
-  assert.equal(del(10, true), '| x | y  z |');
-  assert.equal(del(2, true), ' x | y | z |');
-  assert.equal(del(11, false), '| x | y | z ');
-  assert.equal(del(3, false), '| x  y | z |');
-  // 中身の途中では、これまでどおりセルの中の文字を消す
-  assert.equal(del(11, true), '| x | y |  |');
-  // 外側の | がない行の先頭の Backspace では、改行を消さない
-  const bare = 'a | b\n---|---\nx | y\n';
-  const at = bare.indexOf('x | y');
-  const state = parsedState({ doc: bare, selection: EditorSelection.cursor(at), extensions: [markdownSupport(), tableCells()] });
-  assert.equal(state.update({ changes: { from: at - 1, to: at }, userEvent: 'delete.backward' }).state.doc.toString(), bare);
-  // カーソルの前後にまたがる削除（行の削除など）では、| を消さない
-  const spanState = parsedState({ doc, selection: EditorSelection.cursor(row + 3), extensions: [markdownSupport(), tableCells()] });
-  const spanned = spanState.update({ changes: { from: row + 2, to: row + 4 }, userEvent: 'delete' }).state.doc.toString().split('\n')[2];
-  assert.ok(spanned.split('|').length === 5, spanned);
+  // | の後ろの空白と、| の前の空白
+  assert.equal(del(2, 1, 2), '|x | y | z |');
+  assert.equal(del(3, 3, 4), '| x| y | z |');
+  // セルの先頭での Backspace と、末尾での Delete は | を消す
+  assert.equal(del(1, 0, 1), ' x | y | z |');
+  assert.equal(del(4, 4, 5), '| x  y | z |');
+  // 単語ごとの削除で | の向こうまで消すときも、| だけを消す
+  assert.equal(del(5, 2, 5), '| x  y | z |');
+  // セルをまたぐ選択範囲は、| ごと消す
+  const state = parsedState({ doc, selection: EditorSelection.range(row + 2, row + 7), extensions: [markdownSupport(), tableCells()] });
+  assert.equal(state.update({ changes: { from: row + 2, to: row + 7 }, userEvent: 'delete.selection' }).state.doc.toString().split('\n')[2], '|  | z |');
 });

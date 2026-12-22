@@ -388,23 +388,6 @@ function itemAround(state, line) {
   return null;
 }
 
-/**
- * コードブロックの最初の行の行頭で Backspace：何もしない。開きのフェンスの行とつながると、コードが言語名になって
- * コードブロックが壊れるため（中身のない行では、通常どおり消す）
- */
-function keepCodeStart({ state }) {
-  const pos = singleCursor(state);
-  if (pos === null) return false;
-  const line = state.doc.lineAt(pos);
-  if (pos !== line.from || line.number === 1 || !line.text.trim()) return false;
-  for (let node = syntaxTree(state).resolveInner(pos, 1); node; node = node.parent) {
-    if (node.name !== 'FencedCode') continue;
-    const fence = node.getChild('CodeMark');
-    return !!fence && state.doc.lineAt(fence.from).number === line.number - 1;
-  }
-  return false;
-}
-
 /** 見出しの文字の先頭で Backspace：「## 」をまとめて消して段落にする（引用の「> 」と同じ） */
 function deleteHeadingMark({ state, dispatch }) {
   const pos = singleCursor(state);
@@ -664,7 +647,7 @@ export function blockEditing() {
       { key: 'Enter', run: insertNewline },
       { key: 'Shift-Enter', run: insertLineBreakInItem },
       { key: 'Tab', run: (view) => indentItem(view) || insertTab(view), shift: outdentEmptyItem },
-      { key: 'Backspace', run: (view) => deleteHeadingMark(view) || deleteItemMarkup(view) || keepCodeStart(view) },
+      { key: 'Backspace', run: (view) => deleteHeadingMark(view) || deleteItemMarkup(view) },
       { key: 'Delete', run: joinNextItem },
       { key: 'Home', run: lineBoundary(false, false), shift: lineBoundary(false, true) },
       { key: 'End', run: lineBoundary(true, false), shift: lineBoundary(true, true) },
