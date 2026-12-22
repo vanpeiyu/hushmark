@@ -233,3 +233,24 @@ test('表のセルの末尾（| の直前）のカーソルは、前の文字の
   assert.equal(at(1).assoc, 0);
   assert.equal(at(doc.indexOf('| y')).assoc, 0);
 });
+
+test('表のセルでは、| と前後の空白をどれもキーで消せる', () => {
+  const doc = '| a | b |\n|---|---|\n| x | y | z |\n';
+  const row = doc.indexOf('| x');
+  /** row からの位置 at にカーソルを置き、from〜to（row からの位置）を消す */
+  const del = (at, from, to) => {
+    const state = parsedState({ doc, selection: EditorSelection.cursor(row + at), extensions: [markdownSupport(), tableCells()] });
+    return state.update({ changes: { from: row + from, to: row + to }, userEvent: to <= at ? 'delete.backward' : 'delete.forward' }).state.doc.toString().split('\n')[2];
+  };
+  // | の後ろの空白と、| の前の空白
+  assert.equal(del(2, 1, 2), '|x | y | z |');
+  assert.equal(del(3, 3, 4), '| x| y | z |');
+  // セルの先頭での Backspace と、末尾での Delete は | を消す
+  assert.equal(del(1, 0, 1), ' x | y | z |');
+  assert.equal(del(4, 4, 5), '| x  y | z |');
+  // 単語ごとの削除で | の向こうまで消すときも、| だけを消す
+  assert.equal(del(5, 2, 5), '| x  y | z |');
+  // セルをまたぐ選択範囲は、| ごと消す
+  const state = parsedState({ doc, selection: EditorSelection.range(row + 2, row + 7), extensions: [markdownSupport(), tableCells()] });
+  assert.equal(state.update({ changes: { from: row + 2, to: row + 7 }, userEvent: 'delete.selection' }).state.doc.toString().split('\n')[2], '|  | z |');
+});

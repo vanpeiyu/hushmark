@@ -6,7 +6,8 @@
 // - 内容の先頭で Enter を押すと、上に空の項目を入れる。元の項目のチェックはそのまま
 // - 子を持つ項目の末尾で Enter を押すと、最初の子の位置に項目を作る（親子の関係を変えない）
 // - Shift+Enter は、項目や引用の中の改行にする（内容の位置まで字下げする）。続きの行で Enter を押すと次の項目を作る
-// - 項目の行頭の Backspace は、最初の項目なら記号をまとめて消し、続きの行なら前の行とつなげる
+// - 項目の行頭の Backspace は、最初の項目なら記号をまとめて消し、続きの行なら前の行とつなげる。
+//   2 つ目からの空の項目では、Enter と同じくリストを抜ける。最上位の空の項目での Shift+Tab も同じ
 // - 最初の項目では Tab で字下げしない（親になる項目がなく、4 桁の字下げはコードブロックになるため）。
 //   番号付きの項目を Tab で新しい入れ子にしたときは、番号を 1 にする
 // - 項目の末尾で Delete を押すと、次の項目の記号を消して内容だけをつなげる
@@ -15,7 +16,8 @@
 //   隠した閉じの記号の後ろに置く（行頭の強調の左なら、開きの記号の前）
 // - 見出しの文字の先頭で Enter を押すと上に空の行を入れ、Backspace を押すと「## 」をまとめて消す
 //   （「## 」は左の余白に出ているので、利用者には見出しの先頭に見える）
-// - 空の引用の行で Enter を押すと引用を抜ける（入れ子なら 1 段浅くする）
+// - 空の引用の行で Enter を押すと引用を抜ける（入れ子なら 1 段浅くする）。ただし、引用がその 1 行だけのときは、
+//   次の行にも「> 」を入れる（打ったばかりの「> 」が消えないように）
 // - setext 見出しの末尾で Enter を押すと、下線の後ろに新しい行を作る
 // - 閉じていないコードブロックを開いた行の末尾で Enter を押すと、閉じのフェンスも入れる
 // - リストの項目以外では、Tab でカーソルの位置に空白を入れる（VSCode のテキストエディタと同じ）
@@ -188,6 +190,13 @@ function insertNewline({ state, dispatch }) {
     // 空の引用の行：入れ子なら 1 段浅く、そうでなければ引用を抜ける
     if (markup.quoteEnd !== null && !markup.heading && !/\S/.test(content)) {
       const prefix = state.sliceDoc(line.from, markup.quoteEnd);
+      if (pos === line.to && isOnlyLineOfQuote(state, line, markup.quoteEnd)) {
+        // 打ったばかりの「> 」：引用を抜けず、次の行に移って引用を続ける
+        const head = /\s$/.test(state.sliceDoc(line.from, line.to)) ? state.sliceDoc(line.from, line.to) : `${prefix} `;
+        const insert = br + head;
+        dispatch(state.update({ changes: { from: pos, insert }, selection: { anchor: pos + insert.length }, scrollIntoView: true, userEvent: 'input' }));
+        return true;
+      }
       const outer = prefix.replace(/>\s*$/, '').replace(/\s+$/, '');
       if (outer.includes('>')) {
         dispatch(state.update({ changes: { from: line.from, to: line.to, insert: `${outer} ` }, selection: { anchor: line.from + outer.length + 1 }, userEvent: 'input' }));
@@ -210,15 +219,8 @@ function insertNewline({ state, dispatch }) {
 
   // 空の項目：入れ子なら 1 段浅く（CodeMirror に任せる）、最上位ならリストを抜ける
   if (!/\S/.test(content)) {
-    const nested = item.parent && item.parent.parent && item.parent.parent.name === 'ListItem';
-    if (nested) return continueMarkup({ state, dispatch });
-    const quote = state.sliceDoc(line.from, markup.listMark.from).replace(/\s+$/, '');
-    const prevBlank = line.number > 1 && !/[^\s>]/.test(state.doc.line(line.number - 1).text);
-    const rest = quote ? `${quote} ` : '';
-    const insert = prevBlank ? rest : `${quote}${br}${rest}`;
-    const changes = [{ from: line.from, to: line.to, insert }];
-    if (item.parent.name === 'OrderedList' && isSequential(state, item.parent)) changes.push(...renumber(state, item.nextSibling, itemNumber(state, item)));
-    dispatch(state.update({ changes, selection: { anchor: line.from + insert.length }, scrollIntoView: true, userEvent: 'input' }));
+    if (isNested(item)) return continueMarkup({ state, dispatch });
+    exitEmptyItem(state, dispatch, line, markup, 'input');
     return true;
   }
 
@@ -249,6 +251,66 @@ function insertNewline({ state, dispatch }) {
     }
   }
   return continueMarkup({ state, dispatch });
+}
+
+/** line の引用（いちばん外側）が、その 1 行だけか */
+function isOnlyLineOfQuote(state, line, quoteEnd) {
+  let quote = null;
+  for (let node = syntaxTree(state).resolveInner(quoteEnd, -1); node; node = node.parent) {
+    if (node.name === 'Blockquote') quote = node;
+  }
+  return !!quote && quote.from >= line.from && quote.to <= line.to;
+}
+
+/**
+ * 最上位のリストの項目で、記号の前が字下げと引用の > だけ、記号の後ろに引用の > がない（「- > 」は引用を入れた項目）か。
+ * 引用やリストの中のリスト（「- > - 」など）は除く
+ */
+function isPlainEmptyItem(state, line, markup) {
+  if (isNested(markup.item) || (markup.quoteEnd !== null && markup.quoteEnd > markup.listMark.from)) return false;
+  if (!/^[\s>]*$/.test(state.sliceDoc(line.from, markup.listMark.from))) return false;
+  for (let node = markup.item.parent; node; node = node.parent) if (node.name === 'ListItem') return false;
+  return true;
+}
+
+const isNested = (item) => !!(item.parent && item.parent.parent && item.parent.parent.name === 'ListItem');
+
+/**
+ * 最上位のリストの空の項目を抜けて、記号のない行にする。前の行が空行でなければ空行を入れ、
+ * 次に書く段落が前の項目の続きにならないようにする
+ */
+function exitEmptyItem(state, dispatch, line, markup, userEvent) {
+  const { item } = markup;
+  const quote = state.sliceDoc(line.from, markup.listMark.from).replace(/\s+$/, '');
+  const prevBlank = line.number === 1 || !/[^\s>]/.test(state.doc.line(line.number - 1).text);
+  const rest = quote ? `${quote} ` : '';
+  const insert = prevBlank ? rest : `${quote}${state.lineBreak}${rest}`;
+  const changes = [{ from: line.from, to: line.to, insert }];
+  if (item.parent.name === 'OrderedList' && isSequential(state, item.parent)) changes.push(...renumber(state, item.nextSibling, itemNumber(state, item)));
+  dispatch(state.update({ changes, selection: { anchor: line.from + insert.length }, scrollIntoView: true, userEvent }));
+}
+
+/** カーソルが最上位のリストの空の項目にあれば、その行と記号 */
+function emptyTopItem(state) {
+  const pos = singleCursor(state);
+  if (pos === null) return null;
+  const line = state.doc.lineAt(pos);
+  const markup = lineMarkup(state, line);
+  if (!markup || !markup.listMark || markup.heading || pos < markup.contentStart) return null;
+  if (/\S/.test(state.sliceDoc(markup.contentStart, line.to)) || !isPlainEmptyItem(state, line, markup)) return null;
+  return { line, markup };
+}
+
+/**
+ * Shift+Tab：最上位のリストの空の項目では、リストを抜ける（Enter と同じ）。
+ * 浅くする段がないので、CodeMirror の indentLess では何も起きないため
+ */
+function outdentEmptyItem({ state, dispatch }) {
+  if (state.readOnly) return false;
+  const found = emptyTopItem(state);
+  if (!found) return false;
+  exitEmptyItem(state, dispatch, found.line, found.markup, 'delete.dedent');
+  return true;
 }
 
 /** pos が setext 見出しの最後の文字の行の末尾なら、その下線の行 */
@@ -294,6 +356,12 @@ function deleteItemMarkup({ state, dispatch }) {
     let prev = item.prevSibling;
     while (prev && prev.name !== 'ListItem') prev = prev.prevSibling;
     const nested = item.parent.parent && item.parent.parent.name === 'ListItem';
+    // 2 つ目からの空の項目：リストを抜ける（Enter と同じ）。記号を空白にすると、前の項目の続きの空の行になり、
+    // 行頭に戻れないため
+    if (prev && !nested && !/\S/.test(state.sliceDoc(pos, line.to)) && isPlainEmptyItem(state, line, markup)) {
+      exitEmptyItem(state, dispatch, line, markup, 'delete.backward');
+      return true;
+    }
     if (prev || nested) return false;
     const changes = [{ from: markup.listMark.from, to: pos }];
     if (item.parent.name === 'OrderedList' && isSequential(state, item.parent)) changes.push(...renumber(state, item.nextSibling, itemNumber(state, item)));
@@ -318,23 +386,6 @@ function itemAround(state, line) {
     if (node.name === 'ListItem') return node;
   }
   return null;
-}
-
-/**
- * コードブロックの最初の行の行頭で Backspace：何もしない。開きのフェンスの行とつながると、コードが言語名になって
- * コードブロックが壊れるため（中身のない行では、通常どおり消す）
- */
-function keepCodeStart({ state }) {
-  const pos = singleCursor(state);
-  if (pos === null) return false;
-  const line = state.doc.lineAt(pos);
-  if (pos !== line.from || line.number === 1 || !line.text.trim()) return false;
-  for (let node = syntaxTree(state).resolveInner(pos, 1); node; node = node.parent) {
-    if (node.name !== 'FencedCode') continue;
-    const fence = node.getChild('CodeMark');
-    return !!fence && state.doc.lineAt(fence.from).number === line.number - 1;
-  }
-  return false;
 }
 
 /** 見出しの文字の先頭で Backspace：「## 」をまとめて消して段落にする（引用の「> 」と同じ） */
@@ -595,8 +646,8 @@ export function blockEditing() {
     Prec.high(keymap.of([
       { key: 'Enter', run: insertNewline },
       { key: 'Shift-Enter', run: insertLineBreakInItem },
-      { key: 'Tab', run: (view) => indentItem(view) || insertTab(view) },
-      { key: 'Backspace', run: (view) => deleteHeadingMark(view) || deleteItemMarkup(view) || keepCodeStart(view) },
+      { key: 'Tab', run: (view) => indentItem(view) || insertTab(view), shift: outdentEmptyItem },
+      { key: 'Backspace', run: (view) => deleteHeadingMark(view) || deleteItemMarkup(view) },
       { key: 'Delete', run: joinNextItem },
       { key: 'Home', run: lineBoundary(false, false), shift: lineBoundary(false, true) },
       { key: 'End', run: lineBoundary(true, false), shift: lineBoundary(true, true) },
@@ -607,4 +658,4 @@ export function blockEditing() {
   ];
 }
 
-export const blockCommands = { insertNewline, insertLineBreakInItem, indentItem, insertTab, joinNextItem, deleteHeadingMark, deleteItemMarkup };
+export const blockCommands = { outdentEmptyItem, insertNewline, insertLineBreakInItem, indentItem, insertTab, joinNextItem, deleteHeadingMark, deleteItemMarkup };

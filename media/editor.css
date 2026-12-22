@@ -1051,6 +1051,16 @@ body.md-style-reference .cm-md-table-block > .cm-md-trow-body:nth-child(2n + 4) 
   color: var(--md-muted);
 }
 
+/* カーソルのある行のセルの先頭の空白（tableCells.js の LeadingSpaceWidget）。幅は要素に書く */
+.cm-md-tlead {
+  display: inline-block;
+  flex: none;
+}
+/* 幅の ch を、見出しのセルの文字（太字）と同じ文字で測る */
+.cm-md-trow-head > .cm-md-tlead {
+  font-weight: 700;
+}
+
 .cm-md-trow-head > .cm-md-tcell {
   color: var(--md-strong-fg);
   font-weight: 700;
